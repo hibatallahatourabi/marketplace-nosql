@@ -10,28 +10,48 @@
  * 2. getPriceHistory(productId, limit)
  * 3. changeProductPrice(productId, newPriceString)
  *
+ * TESTABILITY:
+ * createPriceOperations("test") uses isolated
+ * product and price history collections.
+ *
  * SAFETY:
  * - No writes are executed automatically.
- * - Read-only demonstration is disabled.
- * - Price changes require an explicit function call.
- * - Uses a transaction for price + history.
+ * - Production prices are not modified on load.
+ * - Changes require explicit function calls.
+ * - Uses MongoDB transactions.
  * - Accepts existing Decimal128 prices only.
- *
- * Do not change shared product prices without
- * authorization from the team.
  */
 
 use("marketplace_db");
 
-var priceOperations = (() => {
+function createPriceOperations(mode = "production") {
+
+  if (mode !== "production" && mode !== "test") {
+    throw new Error(
+      "Mode must be 'production' or 'test'"
+    );
+  }
+
   const database = db.getSiblingDB("marketplace_db");
 
-  const products = database.getCollection("products");
-  const history = database.getCollection("price_history");
+  const productsCollectionName =
+    mode === "test"
+      ? "products_price_tests"
+      : "products";
 
-  const RUN_READ_DEMO = false;
+  const historyCollectionName =
+    mode === "test"
+      ? "price_history_tests"
+      : "price_history";
 
-  // Validate product identifier
+  const products = database.getCollection(
+    productsCollectionName
+  );
+
+  const history = database.getCollection(
+    historyCollectionName
+  );
+
   function validateProductId(productId) {
     if (
       typeof productId !== "string" ||
@@ -43,30 +63,28 @@ var priceOperations = (() => {
     }
   }
 
-  // Validate a price supplied as a decimal string
   function validatePrice(priceString) {
     if (
       typeof priceString !== "string" ||
       !/^(0|[1-9]\d*)(\.\d{1,2})?$/.test(priceString)
     ) {
       throw new Error(
-        "Price must be a non-negative decimal string, " +
-        "for example '49.99'"
+        "Price must be a non-negative decimal string " +
+        "with at most two decimal places."
       );
     }
   }
 
-  // Convert a price string to an integer number of cents.
-  // Uses BigInt to avoid floating-point rounding.
   function toCents(priceString) {
     const parts = priceString.split(".");
     const whole = parts[0];
-    const fraction = (parts[1] || "").padEnd(2, "0");
+    const fraction =
+      (parts[1] || "").padEnd(2, "0");
 
-    return BigInt(whole) * 100n + BigInt(fraction);
+    return BigInt(whole) * 100n +
+           BigInt(fraction);
   }
 
-  // Normalize an existing Decimal128 monetary value
   function decimalToCents(decimalValue) {
     if (
       !decimalValue ||
@@ -79,8 +97,6 @@ var priceOperations = (() => {
 
     const text = decimalValue.toString();
 
-    // Accept prices with additional trailing zeroes,
-    // but reject values requiring fractional cents.
     const match = text.match(
       /^(\d+)(?:\.(\d+))?$/
     );
@@ -104,11 +120,12 @@ var priceOperations = (() => {
     }
 
     return toCents(
-      whole + "." + fraction.slice(0, 2).padEnd(2, "0")
+      whole + "." +
+      fraction.slice(0, 2).padEnd(2, "0")
     );
   }
 
-  // Q1. Read the current product price
+  // Q1 — Read current product price
   function getProductPrice(productId) {
     validateProductId(productId);
 
@@ -123,7 +140,7 @@ var priceOperations = (() => {
     );
   }
 
-  // Q2. Read price history
+  // Q2 — Read price history
   function getPriceHistory(productId, limit = 10) {
     validateProductId(productId);
 
@@ -153,7 +170,7 @@ var priceOperations = (() => {
       .toArray();
   }
 
-  // Q3. Change price and record history
+  // Q3 — Transactional price update
   function changeProductPrice(productId, newPriceString) {
     validateProductId(productId);
     validatePrice(newPriceString);
@@ -169,12 +186,13 @@ var priceOperations = (() => {
       );
 
       const sessionProducts =
-        sessionDb.getCollection("products");
+        sessionDb.getCollection(productsCollectionName);
 
       const sessionHistory =
-        sessionDb.getCollection("price_history");
+        sessionDb.getCollection(historyCollectionName);
 
       const result = session.withTransaction(() => {
+
         const product = sessionProducts.findOne({
           product_id: productId
         });
@@ -198,7 +216,6 @@ var priceOperations = (() => {
         const oldPrice = product.price;
         const oldPriceCents = decimalToCents(oldPrice);
 
-        // No change needed
         if (oldPriceCents === newPriceCents) {
           return {
             changed: false,
@@ -207,8 +224,6 @@ var priceOperations = (() => {
           };
         }
 
-        // Conditional update protects against
-        // unexpected changes to the previous price.
         const updateResult =
           sessionProducts.updateOne(
             {
@@ -228,14 +243,16 @@ var priceOperations = (() => {
           );
         }
 
-        // Record historical price change
         const insertResult =
           sessionHistory.insertOne({
             product_id: productId,
             old_price: oldPrice,
             new_price: newPrice,
             changed_at: new Date(),
-            change_source: "member4_demo"
+            change_source:
+              mode === "test"
+                ? "member4_test"
+                : "member4_demo"
           });
 
         if (!insertResult.acknowledged) {
@@ -263,24 +280,34 @@ var priceOperations = (() => {
     }
   }
 
-  // Optional read-only demonstration
-  if (RUN_READ_DEMO) {
-    const sampleProductId = "B07L41H4G7";
-
-    print("=== PRODUCT PRICE ===");
-    printjson(getProductPrice(sampleProductId));
-
-    print("=== PRICE HISTORY ===");
-    printjson(getPriceHistory(sampleProductId));
-  }
-
-  print("Price operations loaded.");
-  print("No price modifications executed.");
-
-  // Make functions accessible after loading this file
   return {
     getProductPrice,
     getPriceHistory,
     changeProductPrice
   };
-})();
+}
+
+// Default instance uses the real collections.
+// Creating this instance does NOT modify data.
+var priceOperations = createPriceOperations(
+  "production"
+);
+
+print("Price operations loaded.");
+print("No product prices were modified.");
+
+/*
+ * ISOLATED TESTING
+ *
+ * Later, after loading this file in mongosh:
+ *
+ * var testPriceOperations =
+ *   createPriceOperations("test");
+ *
+ * This instance targets:
+ * - products_price_tests
+ * - price_history_tests
+ *
+ * No price changes happen until an operation
+ * is explicitly called.
+ */

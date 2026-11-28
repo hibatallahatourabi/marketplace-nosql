@@ -5,59 +5,110 @@
  * Database: marketplace_db
  * Environment: MongoDB Shell (mongosh)
  *
- * Collections:
- * - products
- * - price_history
- *
- * Goals:
- * 1. Read a product's current price.
- * 2. Read its price history.
- * 3. Update the price and record the change.
- * 4. Keep both writes consistent using a transaction.
+ * Functions:
+ * 1. getProductPrice(productId)
+ * 2. getPriceHistory(productId, limit)
+ * 3. changeProductPrice(productId, newPriceString)
  *
  * SAFETY:
- * - No price changes are executed automatically.
- * - Only test on authorized products.
- * - RUN_DEMO is false by default.
+ * - No writes are executed automatically.
+ * - Read-only demonstration is disabled.
+ * - Price changes require an explicit function call.
+ * - Uses a transaction for price + history.
+ * - Accepts existing Decimal128 prices only.
  *
- * IMPORTANT:
- * Requires transaction support in MongoDB Atlas.
+ * Do not change shared product prices without
+ * authorization from the team.
  */
 
 use("marketplace_db");
 
-(() => {
+var priceOperations = (() => {
   const database = db.getSiblingDB("marketplace_db");
 
   const products = database.getCollection("products");
   const history = database.getCollection("price_history");
 
-  const RUN_DEMO = false;
+  const RUN_READ_DEMO = false;
 
-  // Validate product ID
+  // Validate product identifier
   function validateProductId(productId) {
     if (
       typeof productId !== "string" ||
       productId.trim() === ""
     ) {
-      throw new Error("productId must be a non-empty string");
-    }
-  }
-
-  // Validate a monetary value as a decimal string
-  function validatePrice(price) {
-    if (
-      typeof price !== "string" ||
-      !/^(0|[1-9]\d*)(\.\d{1,2})?$/.test(price)
-    ) {
       throw new Error(
-        "Price must be a non-negative decimal string " +
-        "with at most two decimal places, e.g. '49.99'"
+        "productId must be a non-empty string"
       );
     }
   }
 
-  // Q1. Read current price
+  // Validate a price supplied as a decimal string
+  function validatePrice(priceString) {
+    if (
+      typeof priceString !== "string" ||
+      !/^(0|[1-9]\d*)(\.\d{1,2})?$/.test(priceString)
+    ) {
+      throw new Error(
+        "Price must be a non-negative decimal string, " +
+        "for example '49.99'"
+      );
+    }
+  }
+
+  // Convert a price string to an integer number of cents.
+  // Uses BigInt to avoid floating-point rounding.
+  function toCents(priceString) {
+    const parts = priceString.split(".");
+    const whole = parts[0];
+    const fraction = (parts[1] || "").padEnd(2, "0");
+
+    return BigInt(whole) * 100n + BigInt(fraction);
+  }
+
+  // Normalize an existing Decimal128 monetary value
+  function decimalToCents(decimalValue) {
+    if (
+      !decimalValue ||
+      decimalValue._bsontype !== "Decimal128"
+    ) {
+      throw new Error(
+        "Existing product price must be Decimal128"
+      );
+    }
+
+    const text = decimalValue.toString();
+
+    // Accept prices with additional trailing zeroes,
+    // but reject values requiring fractional cents.
+    const match = text.match(
+      /^(\d+)(?:\.(\d+))?$/
+    );
+
+    if (!match) {
+      throw new Error(
+        "Unsupported existing price format: " + text
+      );
+    }
+
+    const whole = match[1];
+    const fraction = match[2] || "";
+
+    if (
+      fraction.length > 2 &&
+      /[1-9]/.test(fraction.slice(2))
+    ) {
+      throw new Error(
+        "Existing price has fractional cents"
+      );
+    }
+
+    return toCents(
+      whole + "." + fraction.slice(0, 2).padEnd(2, "0")
+    );
+  }
+
+  // Q1. Read the current product price
   function getProductPrice(productId) {
     validateProductId(productId);
 
@@ -72,12 +123,17 @@ use("marketplace_db");
     );
   }
 
-  // Q2. Read price history, newest first
+  // Q2. Read price history
   function getPriceHistory(productId, limit = 10) {
     validateProductId(productId);
 
-    if (!Number.isSafeInteger(limit) || limit <= 0) {
-      throw new Error("limit must be a positive integer");
+    if (
+      !Number.isSafeInteger(limit) ||
+      limit <= 0
+    ) {
+      throw new Error(
+        "limit must be a positive integer"
+      );
     }
 
     return history
@@ -88,7 +144,8 @@ use("marketplace_db");
           product_id: 1,
           old_price: 1,
           new_price: 1,
-          changed_at: 1
+          changed_at: 1,
+          change_source: 1
         }
       )
       .sort({ changed_at: -1 })
@@ -96,85 +153,107 @@ use("marketplace_db");
       .toArray();
   }
 
-  // Q3. Change the price and record its history atomically
+  // Q3. Change price and record history
   function changeProductPrice(productId, newPriceString) {
     validateProductId(productId);
     validatePrice(newPriceString);
 
     const newPrice = NumberDecimal(newPriceString);
+    const newPriceCents = toCents(newPriceString);
 
     const session = db.getMongo().startSession();
 
     try {
-      const sessionDb = session.getDatabase("marketplace_db");
+      const sessionDb = session.getDatabase(
+        "marketplace_db"
+      );
+
       const sessionProducts =
         sessionDb.getCollection("products");
+
       const sessionHistory =
         sessionDb.getCollection("price_history");
 
-      let result = null;
-
-      session.withTransaction(() => {
+      const result = session.withTransaction(() => {
         const product = sessionProducts.findOne({
           product_id: productId
         });
 
         if (product === null) {
-          throw new Error("Product not found: " + productId);
+          throw new Error(
+            "Product not found: " + productId
+          );
+        }
+
+        if (
+          product.price === null ||
+          product.price === undefined
+        ) {
+          throw new Error(
+            "Product has no current price. " +
+            "Initial pricing is a separate operation."
+          );
         }
 
         const oldPrice = product.price;
+        const oldPriceCents = decimalToCents(oldPrice);
 
-        if (oldPrice === null || oldPrice === undefined) {
-          throw new Error(
-            "Product has no current price. " +
-            "Initial pricing requires a separate operation."
-          );
-        }
-
-        if (oldPrice.toString() === newPrice.toString()) {
-          result = {
+        // No change needed
+        if (oldPriceCents === newPriceCents) {
+          return {
             changed: false,
-            reason: "Price unchanged",
-            product_id: productId
+            product_id: productId,
+            reason: "Price unchanged"
           };
-          return;
         }
 
-        // Optimistic concurrency condition:
-        // update only if the previous price still matches.
-        const updateResult = sessionProducts.updateOne(
-          {
-            product_id: productId,
-            price: oldPrice
-          },
-          {
-            $set: {
-              price: newPrice
+        // Conditional update protects against
+        // unexpected changes to the previous price.
+        const updateResult =
+          sessionProducts.updateOne(
+            {
+              _id: product._id,
+              price: oldPrice
+            },
+            {
+              $set: {
+                price: newPrice
+              }
             }
-          }
-        );
+          );
 
         if (updateResult.modifiedCount !== 1) {
           throw new Error(
-            "Price update failed or price changed concurrently"
+            "Price update failed"
           );
         }
 
-        sessionHistory.insertOne({
-          product_id: productId,
-          old_price: oldPrice,
-          new_price: newPrice,
-          changed_at: new Date(),
-          change_source: "member4_demo"
-        });
+        // Record historical price change
+        const insertResult =
+          sessionHistory.insertOne({
+            product_id: productId,
+            old_price: oldPrice,
+            new_price: newPrice,
+            changed_at: new Date(),
+            change_source: "member4_demo"
+          });
 
-        result = {
+        if (!insertResult.acknowledged) {
+          throw new Error(
+            "Price history insertion failed"
+          );
+        }
+
+        return {
           changed: true,
           product_id: productId,
           old_price: oldPrice,
           new_price: newPrice
         };
+
+      }, {
+        readConcern: { level: "snapshot" },
+        writeConcern: { w: "majority" }
       });
 
       return result;
@@ -184,36 +263,24 @@ use("marketplace_db");
     }
   }
 
-  print("=== PRICE OPERATIONS ===");
-  print("Database: marketplace_db");
+  // Optional read-only demonstration
+  if (RUN_READ_DEMO) {
+    const sampleProductId = "B07L41H4G7";
 
-  // Read-only example using an existing catalog product
-  const sampleProductId = "B0B4W5DQHD";
+    print("=== PRODUCT PRICE ===");
+    printjson(getProductPrice(sampleProductId));
 
-  print("\nCurrent product price:");
-  printjson(getProductPrice(sampleProductId));
-
-  print("\nPrice history:");
-  printjson(getPriceHistory(sampleProductId));
-
-  if (!RUN_DEMO) {
-    print("\nPrice modification disabled.");
-    print("No product prices were changed.");
-    return;
+    print("=== PRICE HISTORY ===");
+    printjson(getPriceHistory(sampleProductId));
   }
 
-  /*
-   * DEMO — ENABLE ONLY WITH TEAM APPROVAL
-   *
-   * This updates the product price and writes
-   * one document to price_history.
-   *
-   * Example:
-   *
-   * printjson(
-   *   changeProductPrice(sampleProductId, "79.99")
-   * );
-   */
+  print("Price operations loaded.");
+  print("No price modifications executed.");
 
-  print("Demo enabled, but no write call is configured.");
+  // Make functions accessible after loading this file
+  return {
+    getProductPrice,
+    getPriceHistory,
+    changeProductPrice
+  };
 })();

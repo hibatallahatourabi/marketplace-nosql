@@ -1,47 +1,141 @@
-# Replication, Sharding and CAP — Inventory Module
+# MongoDB Distribution, Replication, Sharding and CAP Theorem
 
-## 1. Replication
+**Project:** Multi-Category Product Catalog for an Online Marketplace  
+**Module:** Inventory, Price History and Distribution — Member 4  
+**Database:** `marketplace_db`  
+**Platform:** MongoDB Atlas
 
-MongoDB replica sets maintain multiple copies of data.
+## 1. Introduction
 
-The primary member accepts writes, while secondary members replicate changes. If the primary becomes unavailable, an eligible secondary can be elected as the new primary.
+Distributed databases store and manage data across multiple servers to improve fault tolerance, availability and scalability.
 
-**Marketplace relevance:** Replication helps maintain service availability and data durability.
+MongoDB provides two important mechanisms for distributed data management:
 
-For critical stock operations, majority write concern can be used to improve durability across replica-set members.
+- **Replication:** Maintains copies of data on multiple servers.
+- **Sharding:** Distributes data across multiple groups of servers.
 
-## 2. Sharding
+This document explains these mechanisms and discusses the CAP theorem in the context of the marketplace project.
 
-Sharding distributes a collection's data across multiple shards.
+## 2. Replication in MongoDB
 
-This is useful when the product catalogue and inventory grow beyond the capacity of a single server.
+MongoDB uses a **replica set** to provide data redundancy and automatic failover.
 
-A possible inventory shard key is a hashed `product_id`, because stock operations usually target individual products by identifier.
+A replica set is a group of MongoDB server processes that maintain copies of the same dataset.
 
-However, the choice must be evaluated against query patterns, uniqueness constraints, and data distribution. Sharding is not necessary for the current three-product sample.
+A typical replica set contains:
 
-## 3. CAP Theorem
+- **Primary node:** Receives normal write operations.
+- **Secondary nodes:** Replicate operations from the primary.
+- **Election mechanism:** Selects a new primary when necessary.
 
-The CAP theorem concerns distributed systems during network partitions.
+### 2.1 Replication architecture
 
-- **Consistency:** Clients observe a consistent view of the data.
-- **Availability:** Every request receives a non-error response.
-- **Partition tolerance:** The system continues to operate despite communication failures between nodes.
+The following diagram represents a theoretical three-member replica set:
 
-During a network partition, a MongoDB replica set with majority-based writes prioritizes consistency over accepting writes on a partition that lacks a majority.
+```text
+                APPLICATION
+                     |
+                     v
+                +---------+
+                | PRIMARY |
+                +---------+
+                 /       \
+          Replication   Replication
+              /             \
+             v               v
+       +-----------+   +-----------+
+       | SECONDARY |   | SECONDARY |
+       |     1     |   |     2     |
+       +-----------+   +-----------+
+```
 
-For stock management, preventing inconsistent stock updates is more important than accepting every purchase during a network failure.
+The primary records changes in its operation log (*oplog*). Secondary members replicate these operations to maintain their own copies of the dataset.
 
-## 4. Application to Inventory
+Replication is generally asynchronous, meaning secondary nodes can temporarily lag behind the primary.
 
-Stock updates use atomic conditional operations such as `$inc` and quantity checks.
+### 2.2 Automatic failover
 
-The system should reject purchases when the available quantity is insufficient.
+If the primary becomes unavailable, eligible replica set members can participate in an election.
 
-Replication improves resilience, while careful consistency settings reduce the risk of acknowledging stock changes that could be lost during failover.
+A candidate must obtain the necessary voting majority to become the new primary.
 
-## 5. Experimental Limitations
+During an election, write operations may be temporarily unavailable.
 
-The team's current Atlas deployment must be inspected before making claims about its actual replication topology.
+Once a new primary is elected, applications can resume normal write operations.
 
-No sharding configuration or network partition experiment has yet been performed. The above discussion is an architectural analysis, not a verified benchmark.
+### 2.3 Benefits for the marketplace
+
+Replication is useful for:
+
+1. Reducing the risk of data loss.
+2. Improving service resilience.
+3. Recovering from a primary-node failure.
+4. Maintaining copies of product, inventory and price-history data.
+
+However, replication does not automatically eliminate all risks of data loss. Durability also depends on write concern and deployment configuration.
+
+## 3. Sharding in MongoDB
+
+**Sharding** is MongoDB's horizontal data-partitioning mechanism.
+
+Instead of storing every document on one replica set, a sharded cluster distributes documents across multiple shards.
+
+A shard usually consists of a replica set.
+
+### 3.1 Sharding architecture
+
+```text
+                 APPLICATION
+                      |
+                      v
+                  +--------+
+                  | mongos |
+                  | Router |
+                  +--------+
+                  /   |    \
+                 /    |     \
+                v     v      v
+            +-------+ +-------+ +-------+
+            |SHARD 1| |SHARD 2| |SHARD 3|
+            +-------+ +-------+ +-------+
+```
+
+The query router (`mongos`) directs operations to the relevant shards.
+
+The cluster also uses configuration servers to maintain metadata about sharded data.
+
+### 3.2 Shard key
+
+A **shard key** determines how documents are distributed.
+
+MongoDB supports two major strategies:
+
+**Ranged sharding**
+
+Documents are partitioned according to ranges of shard-key values.
+
+This can be useful for range queries, but a poorly chosen key can lead to uneven workloads.
+
+**Hashed sharding**
+
+MongoDB uses a hash of the shard-key value to distribute documents.
+
+This can improve distribution for certain workloads, although it may be less efficient for range-based queries.
+
+### 3.3 Potential shard keys for the marketplace
+
+Possible candidates include:
+
+| Collection | Candidate | Consideration |
+|---|---|---|
+| `products` | `product_id` | Products are frequently identified by this field |
+| `inventory` | `product_id` | Stock operations target one product |
+| `price_history` | `product_id` | Historical queries usually filter by product |
+
+These are **design candidates, not implemented shard keys**.
+
+A production decision must consider query patterns, cardinality, distribution, update frequency, uniqueness constraints and indexing requirements.
+
+### 3.4 Is sharding necessary for this project?
+
+The

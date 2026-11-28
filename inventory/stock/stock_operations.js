@@ -13,6 +13,11 @@
  * 5. confirmSale(productId, amount)
  * 6. cancelReservation(productId, amount)
  *
+ * TESTABILITY:
+ * createStockOperations(collection) allows the same
+ * production functions to work with an isolated
+ * test collection.
+ *
  * SAFETY:
  * - No stock modifications run automatically.
  * - Write operations require explicit function calls.
@@ -24,10 +29,17 @@
 
 use("marketplace_db");
 
-var stockOperations = (() => {
-  const inventory = db
-    .getSiblingDB("marketplace_db")
-    .getCollection("inventory");
+// Factory: create stock operations for a collection
+function createStockOperations(inventory) {
+  if (
+    !inventory ||
+    typeof inventory.findOne !== "function" ||
+    typeof inventory.updateOne !== "function"
+  ) {
+    throw new Error(
+      "A valid MongoDB inventory collection is required"
+    );
+  }
 
   const RUN_READ_DEMO = false;
 
@@ -119,7 +131,7 @@ var stockOperations = (() => {
     );
   }
 
-  // Q3 — Remove stock only if enough is available
+  // Q3 — Remove stock if enough is available
   function removeStock(productId, amount) {
     validateProductId(productId);
     validateAmount(amount);
@@ -160,7 +172,7 @@ var stockOperations = (() => {
     );
   }
 
-  // Q4 — Reserve available units
+  // Q4 — Reserve available units atomically
   function reserveStock(productId, amount) {
     validateProductId(productId);
     validateAmount(amount);
@@ -201,7 +213,7 @@ var stockOperations = (() => {
     );
   }
 
-  // Q5 — Confirm sale of previously reserved units
+  // Q5 — Confirm sale of reserved units
   function confirmSale(productId, amount) {
     validateProductId(productId);
     validateAmount(amount);
@@ -262,10 +274,7 @@ var stockOperations = (() => {
     printjson(checkStock(sampleProductId));
   }
 
-  print("Stock operations loaded.");
-  print("No stock modifications executed.");
-
-  // Expose functions for later use in mongosh
+  // Expose all stock operations
   return {
     checkStock,
     addStock,
@@ -274,4 +283,30 @@ var stockOperations = (() => {
     confirmSale,
     cancelReservation
   };
-})();
+}
+
+// Production instance: real inventory collection
+var stockOperations = createStockOperations(
+  db.getSiblingDB("marketplace_db")
+    .getCollection("inventory")
+);
+
+print("Stock operations loaded.");
+print("No stock modifications executed.");
+
+/*
+ * ISOLATED TESTING EXAMPLE
+ *
+ * The following code is intentionally commented.
+ * It will be used later by stock_tests.js.
+ *
+ * var testStockOperations = createStockOperations(
+ *   db.getSiblingDB("marketplace_db")
+ *     .getCollection("inventory_stock_tests")
+ * );
+ *
+ * testStockOperations.addStock("TEST_STOCK_001", 5);
+ *
+ * WARNING:
+ * Do not execute this example manually.
+ */

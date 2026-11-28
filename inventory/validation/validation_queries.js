@@ -1,42 +1,163 @@
 
 /*
- * Member 4 — Validation Queries
- * TP 3.2 / TP 3.3 style
+ * Member 4 — Database Validation Queries
+ * Project: Multi-Category Product Catalog
+ * Database: marketplace_db
+ * Environment: MongoDB Shell (mongosh)
  *
- * Read-only checks for marketplace_db.
+ * Purpose:
+ * Q1. Check collection counts.
+ * Q2. Check existing indexes.
+ * Q3. Verify product and inventory documents.
+ * Q4. Verify stock structure.
+ * Q5. Verify price history structure.
+ * Q6. Verify index configuration.
+ *
+ * SAFETY:
+ * - All operations are read-only.
+ * - No data is inserted, modified or deleted.
+ * - RUN_VALIDATION is false by default.
  */
 
-const database = db.getSiblingDB("marketplace_db");
+use("marketplace_db");
 
-print("=== 1. VERIFY COLLECTIONS ===");
-printjson(database.getCollectionNames());
+(() => {
+  const RUN_VALIDATION = false;
 
-print("=== 2. COUNT PRODUCTS ===");
-print(database.products.countDocuments({}));
+  if (!RUN_VALIDATION) {
+    print("Validation disabled.");
+    print("No database queries executed.");
+    return;
+  }
 
-print("=== 3. COUNT INVENTORY RECORDS ===");
-print(database.inventory.countDocuments({}));
+  const products = db.getCollection("products");
+  const inventory = db.getCollection("inventory");
+  const history = db.getCollection("price_history");
+  const categories = db.getCollection("categories");
+  const reviews = db.getCollection("reviews");
 
-print("=== 4. COUNT PRICE HISTORY RECORDS ===");
-print(database.price_history.countDocuments({}));
+  print("=================================");
+  print(" MARKETPLACE DATABASE VALIDATION");
+  print("=================================");
 
-print("=== 5. CHECK A PRODUCT'S STOCK ===");
-printjson(
-  database.inventory.findOne({
-    product_id: "B08BLDKYHB"
-  })
-);
+  // Q1. Check collection counts
+  print("\nQ1 — Collection counts");
 
-print("=== 6. CHECK PRICE HISTORY ===");
-printjson(
-  database.price_history
-    .find({ product_id: "B0BWJGQ32Y" })
-    .sort({ changed_at: -1 })
-    .toArray()
-);
+  printjson({
+    products: products.countDocuments({}),
+    inventory: inventory.countDocuments({}),
+    price_history: history.countDocuments({}),
+    categories: categories.countDocuments({}),
+    reviews: reviews.countDocuments({})
+  });
 
-print("=== 7. CHECK INVENTORY INDEXES ===");
-printjson(database.inventory.getIndexes());
+  // Q2. List indexes
+  print("\nQ2 — Inventory indexes");
+  printjson(inventory.getIndexes());
 
-print("=== 8. CHECK PRICE HISTORY INDEXES ===");
-printjson(database.price_history.getIndexes());
+  print("\nPrice history indexes");
+  printjson(history.getIndexes());
+
+  // Q3. Verify a catalog product
+  print("\nQ3 — Sample product");
+
+  const sampleProduct = products.findOne(
+    { product_id: { $type: "string" } },
+    {
+      _id: 0,
+      product_id: 1,
+      title: 1,
+      price: 1,
+      category: 1
+    }
+  );
+
+  printjson(sampleProduct);
+
+  // Q4. Verify an inventory record
+  print("\nQ4 — Sample inventory");
+
+  const sampleInventory = inventory.findOne(
+    {},
+    {
+      _id: 0,
+      product_id: 1,
+      quantity: 1,
+      reserved: 1,
+      last_updated: 1,
+      stock_source: 1
+    }
+  );
+
+  printjson(sampleInventory);
+
+  if (sampleInventory !== null) {
+    printjson({
+      product_id: sampleInventory.product_id,
+      available:
+        sampleInventory.quantity -
+        sampleInventory.reserved
+    });
+
+    const referencedProduct = products.findOne(
+      { product_id: sampleInventory.product_id },
+      { _id: 0, product_id: 1 }
+    );
+
+    print("Referenced product:");
+    printjson(referencedProduct);
+  } else {
+    print("Inventory is currently empty.");
+  }
+
+  // Q5. Verify price history
+  print("\nQ5 — Sample price history");
+
+  const sampleHistory = history.findOne(
+    {},
+    {
+      _id: 0,
+      product_id: 1,
+      old_price: 1,
+      new_price: 1,
+      changed_at: 1,
+      change_source: 1
+    }
+  );
+
+  printjson(sampleHistory);
+
+  if (sampleHistory === null) {
+    print("No price changes recorded yet.");
+  }
+
+  // Q6. Verify required indexes
+  print("\nQ6 — Required indexes");
+
+  const inventoryIndexes = inventory.getIndexes();
+  const historyIndexes = history.getIndexes();
+
+  const inventoryIndexValid = inventoryIndexes.some(
+    index =>
+      index.key.product_id === 1 &&
+      Object.keys(index.key).length === 1 &&
+      index.unique === true
+  );
+
+  const priceHistoryIndexValid = historyIndexes.some(
+    index =>
+      index.key.product_id === 1 &&
+      index.key.changed_at === -1 &&
+      Object.keys(index.key).length === 2
+  );
+
+  printjson({
+    inventory_unique_product_id_index: inventoryIndexValid,
+    price_history_compound_index: priceHistoryIndexValid
+  });
+
+  // Summary
+  print("\n=== VALIDATION COMPLETED ===");
+  print("All checks were read-only.");
+
+})();

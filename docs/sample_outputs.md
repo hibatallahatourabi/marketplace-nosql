@@ -1,11 +1,11 @@
 # Sorties d'exemple - requetes du Membre 3
 
-Generees le 2026-11-28 09:58 UTC sur la base `marketplace_db` (5000 produits, 44938 reviews). Lecture seule. Textes longs raccourcis. Temps = une seule execution, indicatif.
+Generees le 2026-11-28 18:57 UTC sur la base `marketplace_db` (5000 produits, 44938 reviews). Lecture seule. Textes longs raccourcis. Temps = une seule execution, indicatif.
 
 ## 1. Produit par ID
 
 `find_product_by_id('B00BOJO7ZU')`  
-Statut : ok - temps indicatif : 77 ms
+Statut : ok - temps indicatif : 116 ms
 
 ```json
 {
@@ -61,7 +61,7 @@ Statut : ok - temps indicatif : 77 ms
 ## 2. Recherche par mots-cles
 
 `search_by_keywords('hair chalk', page_size=3)`  
-Statut : ok - temps indicatif : 175 ms
+Statut : ok - temps indicatif : 188 ms
 
 ```json
 {
@@ -136,7 +136,7 @@ Statut : ok - temps indicatif : 175 ms
 ## 3. Filtre categorie, prix et note
 
 `filter_products({'main': 'All Beauty', 'path': ['Beauty & Personal Care', 'Hair Care'], 'min_price': 0, 'max_price': 100, 'min_rating': 4}, page_size=3)`  
-Statut : ok - temps indicatif : 258 ms
+Statut : ok - temps indicatif : 231 ms
 
 ```json
 {
@@ -295,7 +295,7 @@ Statut : ok - temps indicatif : 294 ms
 ## 4. Filtre marque et note minimale
 
 `filter_products({path, brand: <marque la plus frequente>, min_rating: 4})`  
-Statut : ok - temps indicatif : 155 ms
+Statut : ok - temps indicatif : 206 ms
 
 ```json
 {
@@ -367,7 +367,7 @@ Statut : ok - temps indicatif : 155 ms
 ## 6a. Categorie et descendants
 
 `category_with_descendants('All Beauty', ['Beauty & Personal Care', 'Hair Care'])`  
-Statut : ok - temps indicatif : 175 ms
+Statut : ok - temps indicatif : 192 ms
 
 ```json
 [
@@ -457,7 +457,7 @@ Statut : ok - temps indicatif : 175 ms
 ## 6b. Produits de la categorie et sous-categories
 
 `products_in_category('All Beauty', ['Beauty & Personal Care', 'Hair Care'], page_size=3)`  
-Statut : ok - temps indicatif : 221 ms
+Statut : ok - temps indicatif : 199 ms
 
 ```json
 {
@@ -529,7 +529,7 @@ Statut : ok - temps indicatif : 221 ms
 ## 7a. Reviews paginees, page 1 (les plus recentes)
 
 `get_reviews_page('B00BOJO7ZU', page=1, page_size=3)`  
-Statut : ok - temps indicatif : 156 ms
+Statut : ok - temps indicatif : 191 ms
 
 ```json
 {
@@ -577,7 +577,7 @@ Statut : ok - temps indicatif : 156 ms
 ## 7b. Reviews paginees, page 2 (les plus utiles)
 
 `get_reviews_page('B00BOJO7ZU', page=2, page_size=3, sort='helpful')`  
-Statut : ok - temps indicatif : 152 ms
+Statut : ok - temps indicatif : 178 ms
 
 ```json
 {
@@ -603,7 +603,7 @@ Statut : ok - temps indicatif : 152 ms
 ## 8. Moyenne et nombre d'avis
 
 `get_rating_stats('B00BOJO7ZU')`  
-Statut : ok - temps indicatif : 74 ms
+Statut : ok - temps indicatif : 94 ms
 
 ```json
 {
@@ -623,7 +623,7 @@ Statut : ok - temps indicatif : 74 ms
 ## 9. Produit avec ses reviews ($lookup)
 
 `get_product_with_reviews('B00BOJO7ZU', limit=2)`  
-Statut : ok - temps indicatif : 80 ms
+Statut : ok - temps indicatif : 83 ms
 
 ```json
 {
@@ -704,12 +704,12 @@ Statut : ok - temps indicatif : 80 ms
 ## 10. Stock disponible (lecture seule)
 
 `get_available('B00BOJO7ZU')`  
-Statut : ok - temps indicatif : 155 ms
+Statut : ok - temps indicatif : 295 ms
 
 ```json
 {
-  "product_id": "B00BOJO7ZU",
-  "available": null,
-  "note": "la collection inventory est vide"
+  "product_id": "1795422289",
+  "available": 20,
+  "note": "B00BOJO7ZU n'a pas de fiche inventory ; exemple pris sur un produit qui en a une"
 }
 ```

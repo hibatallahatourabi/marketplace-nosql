@@ -2,180 +2,276 @@
 /*
  * Member 4 — Stock Operations
  * Project: Multi-Category Product Catalog
- * MongoDB Shell (mongosh)
  * Database: marketplace_db
+ * Environment: MongoDB Shell (mongosh)
  *
- * Inventory document:
- * {
- *   product_id: String,
- *   quantity: Number,
- *   reserved: Number,
- *   last_updated: Date,
- *   stock_source: "simulated"
- * }
+ * Functions:
+ * 1. checkStock(productId)
+ * 2. addStock(productId, amount)
+ * 3. removeStock(productId, amount)
+ * 4. reserveStock(productId, amount)
+ * 5. confirmSale(productId, amount)
+ * 6. cancelReservation(productId, amount)
  *
- * quantity: total units in stock, including reserved units
- * reserved: units reserved for pending orders
- * available: quantity - reserved
+ * SAFETY:
+ * - No stock modifications run automatically.
+ * - Write operations require explicit function calls.
+ * - Do not modify shared inventory without approval.
  *
- * IMPORTANT:
- * This file only defines functions.
- * No stock is modified automatically.
+ * Inventory fields:
+ * product_id, quantity, reserved, last_updated
  */
 
 use("marketplace_db");
 
-const inventory = db.getCollection("inventory");
+var stockOperations = (() => {
+  const inventory = db
+    .getSiblingDB("marketplace_db")
+    .getCollection("inventory");
 
-// Validate input amount
-function validateAmount(amount) {
-  if (!Number.isSafeInteger(amount) || amount <= 0) {
-    throw new Error("Amount must be a positive integer");
-  }
-}
+  const RUN_READ_DEMO = false;
 
-// Q1. Read current stock
-function checkStock(productId) {
-  const stock = inventory.findOne(
-    { product_id: productId },
-    {
-      _id: 0,
-      product_id: 1,
-      quantity: 1,
-      reserved: 1,
-      last_updated: 1
+  // Validate product identifier
+  function validateProductId(productId) {
+    if (
+      typeof productId !== "string" ||
+      productId.trim() === ""
+    ) {
+      throw new Error(
+        "productId must be a non-empty string"
+      );
     }
-  );
-
-  if (stock === null) {
-    return null;
   }
 
-  return {
-    ...stock,
-    available: stock.quantity - stock.reserved
-  };
-}
-
-// Q2. Add stock after restocking
-function addStock(productId, amount) {
-  validateAmount(amount);
-
-  return inventory.updateOne(
-    {
-      product_id: productId,
-      quantity: { $type: "number" },
-      reserved: { $type: "number" }
-    },
-    {
-      $inc: { quantity: amount },
-      $currentDate: { last_updated: true }
+  // Only accept positive, safe integer quantities
+  function validateAmount(amount) {
+    if (
+      !Number.isSafeInteger(amount) ||
+      amount <= 0
+    ) {
+      throw new Error(
+        "amount must be a positive safe integer"
+      );
     }
-  );
-}
+  }
 
-// Q3. Remove stock safely
-function removeStock(productId, amount) {
-  validateAmount(amount);
-
-  return inventory.updateOne(
-    {
+  // Require a valid existing inventory record
+  function validStockFilter(productId) {
+    return {
       product_id: productId,
-      quantity: { $type: "number" },
-      reserved: { $type: "number" },
-      $expr: {
-        $gte: [
-          { $subtract: ["$quantity", "$reserved"] },
-          amount
-        ]
-      }
-    },
-    {
-      $inc: { quantity: -amount },
-      $currentDate: { last_updated: true }
-    }
-  );
-}
-
-// Q4. Reserve available stock
-function reserveStock(productId, amount) {
-  validateAmount(amount);
-
-  return inventory.updateOne(
-    {
-      product_id: productId,
-      quantity: { $type: "number" },
-      reserved: { $type: "number" },
-      $expr: {
-        $gte: [
-          { $subtract: ["$quantity", "$reserved"] },
-          amount
-        ]
-      }
-    },
-    {
-      $inc: { reserved: amount },
-      $currentDate: { last_updated: true }
-    }
-  );
-}
-
-// Q5. Confirm a previously reserved sale
-function confirmSale(productId, amount) {
-  validateAmount(amount);
-
-  return inventory.updateOne(
-    {
-      product_id: productId,
-      quantity: { $gte: amount },
-      reserved: { $gte: amount }
-    },
-    {
-      $inc: {
-        quantity: -amount,
-        reserved: -amount
+      quantity: {
+        $type: ["int", "long", "double", "decimal"],
+        $gte: 0
       },
-      $currentDate: { last_updated: true }
+      reserved: {
+        $type: ["int", "long", "double", "decimal"],
+        $gte: 0
+      },
+      $expr: {
+        $lte: ["$reserved", "$quantity"]
+      }
+    };
+  }
+
+  // Q1 — Check current stock
+  function checkStock(productId) {
+    validateProductId(productId);
+
+    const stock = inventory.findOne(
+      { product_id: productId },
+      {
+        _id: 0,
+        product_id: 1,
+        quantity: 1,
+        reserved: 1,
+        last_updated: 1
+      }
+    );
+
+    if (stock === null) {
+      return null;
     }
-  );
-}
 
-// Q6. Cancel a reservation
-function cancelReservation(productId, amount) {
-  validateAmount(amount);
+    return {
+      product_id: stock.product_id,
+      quantity: stock.quantity,
+      reserved: stock.reserved,
+      available: stock.quantity - stock.reserved,
+      last_updated: stock.last_updated
+    };
+  }
 
-  return inventory.updateOne(
-    {
-      product_id: productId,
-      reserved: { $gte: amount }
-    },
-    {
-      $inc: { reserved: -amount },
-      $currentDate: { last_updated: true }
-    }
-  );
-}
+  // Q2 — Add available stock
+  function addStock(productId, amount) {
+    validateProductId(productId);
+    validateAmount(amount);
 
-/*
- * Q7. READ-ONLY EXAMPLE
- *
- * Use a product ID that exists in inventory.
- *
- * printjson(checkStock("B07L41H4G7"));
- *
- * WRITE EXAMPLES — DO NOT EXECUTE AUTOMATICALLY
- *
- * printjson(addStock("B07L41H4G7", 10));
- * printjson(removeStock("B07L41H4G7", 2));
- * printjson(reserveStock("B07L41H4G7", 3));
- * printjson(confirmSale("B07L41H4G7", 3));
- * printjson(cancelReservation("B07L41H4G7", 1));
- *
- * modifiedCount = 1: update succeeded
- * matchedCount = 0: product not found or condition failed
- *
- * Note:
- * This demonstration tracks reservations per product.
- * A production system should also track order IDs
- * to prevent duplicate sale confirmations.
- */
+    return inventory.updateOne(
+      validStockFilter(productId),
+      {
+        $inc: {
+          quantity: amount
+        },
+        $currentDate: {
+          last_updated: true
+        }
+      }
+    );
+  }
+
+  // Q3 — Remove stock only if enough is available
+  function removeStock(productId, amount) {
+    validateProductId(productId);
+    validateAmount(amount);
+
+    return inventory.updateOne(
+      {
+        ...validStockFilter(productId),
+        $expr: {
+          $and: [
+            {
+              $lte: [
+                "$reserved",
+                "$quantity"
+              ]
+            },
+            {
+              $gte: [
+                {
+                  $subtract: [
+                    "$quantity",
+                    "$reserved"
+                  ]
+                },
+                amount
+              ]
+            }
+          ]
+        }
+      },
+      {
+        $inc: {
+          quantity: -amount
+        },
+        $currentDate: {
+          last_updated: true
+        }
+      }
+    );
+  }
+
+  // Q4 — Reserve available units
+  function reserveStock(productId, amount) {
+    validateProductId(productId);
+    validateAmount(amount);
+
+    return inventory.updateOne(
+      {
+        ...validStockFilter(productId),
+        $expr: {
+          $and: [
+            {
+              $lte: [
+                "$reserved",
+                "$quantity"
+              ]
+            },
+            {
+              $gte: [
+                {
+                  $subtract: [
+                    "$quantity",
+                    "$reserved"
+                  ]
+                },
+                amount
+              ]
+            }
+          ]
+        }
+      },
+      {
+        $inc: {
+          reserved: amount
+        },
+        $currentDate: {
+          last_updated: true
+        }
+      }
+    );
+  }
+
+  // Q5 — Confirm sale of previously reserved units
+  function confirmSale(productId, amount) {
+    validateProductId(productId);
+    validateAmount(amount);
+
+    return inventory.updateOne(
+      {
+        ...validStockFilter(productId),
+        quantity: {
+          $type: ["int", "long", "double", "decimal"],
+          $gte: amount
+        },
+        reserved: {
+          $type: ["int", "long", "double", "decimal"],
+          $gte: amount
+        }
+      },
+      {
+        $inc: {
+          quantity: -amount,
+          reserved: -amount
+        },
+        $currentDate: {
+          last_updated: true
+        }
+      }
+    );
+  }
+
+  // Q6 — Cancel an existing reservation
+  function cancelReservation(productId, amount) {
+    validateProductId(productId);
+    validateAmount(amount);
+
+    return inventory.updateOne(
+      {
+        ...validStockFilter(productId),
+        reserved: {
+          $type: ["int", "long", "double", "decimal"],
+          $gte: amount
+        }
+      },
+      {
+        $inc: {
+          reserved: -amount
+        },
+        $currentDate: {
+          last_updated: true
+        }
+      }
+    );
+  }
+
+  // Optional read-only demonstration
+  if (RUN_READ_DEMO) {
+    const sampleProductId = "B07L41H4G7";
+
+    print("=== STOCK CHECK ===");
+    printjson(checkStock(sampleProductId));
+  }
+
+  print("Stock operations loaded.");
+  print("No stock modifications executed.");
+
+  // Expose functions for later use in mongosh
+  return {
+    checkStock,
+    addStock,
+    removeStock,
+    reserveStock,
+    confirmSale,
+    cancelReservation
+  };
+})();

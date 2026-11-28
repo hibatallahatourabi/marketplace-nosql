@@ -1,8 +1,9 @@
 
 /*
- * Member 4 — Stock Tests
+ * Member 4 — Stock Operations Tests
  * Project: Multi-Category Product Catalog
- * MongoDB Shell (mongosh)
+ * Database: marketplace_db
+ * Environment: MongoDB Shell (mongosh)
  *
  * Tests:
  * 1. Initial stock
@@ -11,67 +12,128 @@
  * 4. Reject overselling
  * 5. Reserve stock
  * 6. Reject excessive reservation
- * 7. Confirm sale
- * 8. Cancel reservation
+ * 7. Confirm a sale
+ * 8. Reject excessive sale confirmation
+ * 9. Cancel reservation
+ * 10. Reject excessive cancellation
+ * 11. Reject invalid amounts
  *
  * SAFETY:
- * Tests use a dedicated collection.
- * Real inventory and products are not modified.
+ * - Disabled by default.
+ * - Uses a dedicated test collection.
+ * - Does not modify the real inventory.
+ * - Does not modify product documents.
  *
- * RUN_TESTS is false by default.
+ * LIMITATION:
+ * This tests the same stock update rules as
+ * stock_operations.js on an isolated fixture.
+ * It does not invoke stockOperations directly.
  */
 
 use("marketplace_db");
 
 (() => {
   const RUN_TESTS = false;
+  const TEST_PRODUCT_ID = "TEST_STOCK_001";
 
   if (!RUN_TESTS) {
-    print("Stock tests disabled. No data modified.");
+    print("Stock tests disabled.");
+    print("No database modifications performed.");
     return;
   }
 
-  const testCollection = db.getCollection(
-    "inventory_stock_tests"
-  );
+  const collection = db
+    .getSiblingDB("marketplace_db")
+    .getCollection("inventory_stock_tests");
 
-  const productId = "TEST_STOCK_001";
-
-  // Remove only the previous test document
-  testCollection.deleteOne({
-    product_id: productId
-  });
-
-  // Create initial simulated stock
-  testCollection.insertOne({
-    product_id: productId,
-    quantity: 20,
-    reserved: 0,
-    last_updated: new Date(),
-    stock_source: "simulated_test"
-  });
+  let passed = 0;
+  let failed = 0;
 
   function assertEqual(actual, expected, message) {
-    if (actual !== expected) {
+    if (actual === expected) {
+      passed++;
+      print("PASS: " + message);
+    } else {
+      failed++;
+      print("FAIL: " + message);
+      print("Expected: " + expected);
+      print("Actual: " + actual);
+    }
+  }
+
+  function validateAmount(amount) {
+    if (
+      !Number.isSafeInteger(amount) ||
+      amount <= 0
+    ) {
       throw new Error(
-        message +
-        " | expected: " + expected +
-        ", actual: " + actual
+        "amount must be a positive safe integer"
       );
     }
+  }
 
-    print("PASS: " + message);
+  function stockFilter() {
+    return {
+      product_id: TEST_PRODUCT_ID,
+      quantity: {
+        $type: ["int", "long", "double", "decimal"],
+        $gte: 0
+      },
+      reserved: {
+        $type: ["int", "long", "double", "decimal"],
+        $gte: 0
+      },
+      $expr: {
+        $lte: ["$reserved", "$quantity"]
+      }
+    };
+  }
+
+  function availableFilter(amount) {
+    return {
+      ...stockFilter(),
+      $expr: {
+        $and: [
+          {
+            $lte: ["$reserved", "$quantity"]
+          },
+          {
+            $gte: [
+              {
+                $subtract: [
+                  "$quantity",
+                  "$reserved"
+                ]
+              },
+              amount
+            ]
+          }
+        ]
+      }
+    };
   }
 
   function getStock() {
-    return testCollection.findOne({
-      product_id: productId
+    const stock = collection.findOne({
+      product_id: TEST_PRODUCT_ID
     });
+
+    if (!stock) {
+      return null;
+    }
+
+    return {
+      quantity: stock.quantity,
+      reserved: stock.reserved,
+      available: stock.quantity - stock.reserved
+    };
   }
 
-  function add(amount) {
-    return testCollection.updateOne(
-      { product_id: productId },
+  function addStock(amount) {
+    validateAmount(amount);
+
+    return collection.updateOne(
+      stockFilter(),
       {
         $inc: { quantity: amount },
         $currentDate: { last_updated: true }
@@ -79,22 +141,11 @@ use("marketplace_db");
     );
   }
 
-  function remove(amount) {
-    return testCollection.updateOne(
-      {
-        product_id: productId,
-        $expr: {
-          $gte: [
-            {
-              $subtract: [
-                "$quantity",
-                "$reserved"
-              ]
-            },
-            amount
-          ]
-        }
-      },
+  function removeStock(amount) {
+    validateAmount(amount);
+
+    return collection.updateOne(
+      availableFilter(amount),
       {
         $inc: { quantity: -amount },
         $currentDate: { last_updated: true }
@@ -102,22 +153,11 @@ use("marketplace_db");
     );
   }
 
-  function reserve(amount) {
-    return testCollection.updateOne(
-      {
-        product_id: productId,
-        $expr: {
-          $gte: [
-            {
-              $subtract: [
-                "$quantity",
-                "$reserved"
-              ]
-            },
-            amount
-          ]
-        }
-      },
+  function reserveStock(amount) {
+    validateAmount(amount);
+
+    return collection.updateOne(
+      availableFilter(amount),
       {
         $inc: { reserved: amount },
         $currentDate: { last_updated: true }
@@ -125,12 +165,20 @@ use("marketplace_db");
     );
   }
 
-  function confirm(amount) {
-    return testCollection.updateOne(
+  function confirmSale(amount) {
+    validateAmount(amount);
+
+    return collection.updateOne(
       {
-        product_id: productId,
-        quantity: { $gte: amount },
-        reserved: { $gte: amount }
+        ...stockFilter(),
+        quantity: {
+          $type: ["int", "long", "double", "decimal"],
+          $gte: amount
+        },
+        reserved: {
+          $type: ["int", "long", "double", "decimal"],
+          $gte: amount
+        }
       },
       {
         $inc: {
@@ -142,11 +190,16 @@ use("marketplace_db");
     );
   }
 
-  function cancel(amount) {
-    return testCollection.updateOne(
+  function cancelReservation(amount) {
+    validateAmount(amount);
+
+    return collection.updateOne(
       {
-        product_id: productId,
-        reserved: { $gte: amount }
+        ...stockFilter(),
+        reserved: {
+          $type: ["int", "long", "double", "decimal"],
+          $gte: amount
+        }
       },
       {
         $inc: { reserved: -amount },
@@ -155,63 +208,219 @@ use("marketplace_db");
     );
   }
 
+  function assertStock(
+    expectedQuantity,
+    expectedReserved,
+    expectedAvailable,
+    label
+  ) {
+    const stock = getStock();
+
+    assertEqual(
+      stock.quantity,
+      expectedQuantity,
+      label + " — quantity"
+    );
+
+    assertEqual(
+      stock.reserved,
+      expectedReserved,
+      label + " — reserved"
+    );
+
+    assertEqual(
+      stock.available,
+      expectedAvailable,
+      label + " — available"
+    );
+  }
+
+  function assertInvalidAmount(amount, label) {
+    try {
+      addStock(amount);
+      failed++;
+      print("FAIL: " + label);
+    } catch (error) {
+      passed++;
+      print("PASS: " + label);
+    }
+  }
+
+  print("================================");
+  print(" STOCK OPERATIONS TEST SUITE");
+  print("================================");
+
+  // Reset only our dedicated fixture
+  collection.deleteOne({
+    product_id: TEST_PRODUCT_ID
+  });
+
+  collection.insertOne({
+    product_id: TEST_PRODUCT_ID,
+    quantity: 20,
+    reserved: 0,
+    last_updated: new Date(),
+    stock_source: "simulated_test"
+  });
+
   // TEST 1 — Initial stock
-  assertEqual(getStock().quantity, 20, "Initial quantity");
-  assertEqual(getStock().reserved, 0, "Initial reserved");
+  print("\nTEST 1 — Initial stock");
+  assertStock(20, 0, 20, "Initial stock");
 
   // TEST 2 — Add 5 units
-  add(5);
-  assertEqual(getStock().quantity, 25, "Add stock");
+  print("\nTEST 2 — Add stock");
+  const addResult = addStock(5);
 
-  // TEST 3 — Remove 2 units
-  remove(2);
-  assertEqual(getStock().quantity, 23, "Remove stock");
-
-  // TEST 4 — Reject overselling
-  const oversell = remove(100);
   assertEqual(
-    oversell.modifiedCount,
-    0,
-    "Reject overselling"
+    addResult.modifiedCount,
+    1,
+    "Add operation succeeds"
   );
 
+  assertStock(25, 0, 25, "After adding 5");
+
+  // TEST 3 — Remove 2 units
+  print("\nTEST 3 — Remove stock");
+  const removeResult = removeStock(2);
+
+  assertEqual(
+    removeResult.modifiedCount,
+    1,
+    "Remove operation succeeds"
+  );
+
+  assertStock(23, 0, 23, "After removing 2");
+
+  // TEST 4 — Reject overselling
+  print("\nTEST 4 — Reject overselling");
+  const oversellResult = removeStock(100);
+
+  assertEqual(
+    oversellResult.modifiedCount,
+    0,
+    "Overselling rejected"
+  );
+
+  assertStock(23, 0, 23, "After rejected removal");
+
   // TEST 5 — Reserve 3 units
-  reserve(3);
-  assertEqual(getStock().reserved, 3, "Reserve stock");
+  print("\nTEST 5 — Reserve stock");
+  const reserveResult = reserveStock(3);
+
+  assertEqual(
+    reserveResult.modifiedCount,
+    1,
+    "Reservation succeeds"
+  );
+
+  assertStock(23, 3, 20, "After reserving 3");
 
   // TEST 6 — Reject excessive reservation
-  const excessive = reserve(100);
+  print("\nTEST 6 — Reject excessive reservation");
+  const excessiveReserve = reserveStock(100);
+
   assertEqual(
-    excessive.modifiedCount,
+    excessiveReserve.modifiedCount,
     0,
-    "Reject excessive reservation"
+    "Excessive reservation rejected"
+  );
+
+  assertStock(
+    23,
+    3,
+    20,
+    "After rejected reservation"
   );
 
   // TEST 7 — Confirm sale of 2 reserved units
-  confirm(2);
+  print("\nTEST 7 — Confirm sale");
+  const saleResult = confirmSale(2);
+
   assertEqual(
-    getStock().quantity,
-    21,
-    "Confirm sale quantity"
-  );
-  assertEqual(
-    getStock().reserved,
+    saleResult.modifiedCount,
     1,
-    "Confirm sale reserved"
+    "Sale confirmation succeeds"
   );
 
-  // TEST 8 — Cancel remaining reservation
-  cancel(1);
+  assertStock(21, 1, 20, "After confirming 2");
+
+  // TEST 8 — Reject confirmation without
+  // sufficient reserved stock
+  print("\nTEST 8 — Reject excessive confirmation");
+  const excessiveSale = confirmSale(5);
+
   assertEqual(
-    getStock().reserved,
+    excessiveSale.modifiedCount,
     0,
-    "Cancel reservation"
+    "Excessive confirmation rejected"
   );
 
-  print("\n=== FINAL STOCK ===");
-  printjson(getStock());
+  assertStock(
+    21,
+    1,
+    20,
+    "After rejected confirmation"
+  );
 
-  print("\nAll stock tests passed.");
+  // TEST 9 — Cancel remaining reservation
+  print("\nTEST 9 — Cancel reservation");
+  const cancelResult = cancelReservation(1);
 
-  // Test document intentionally retained for inspection.
+  assertEqual(
+    cancelResult.modifiedCount,
+    1,
+    "Reservation cancellation succeeds"
+  );
+
+  assertStock(21, 0, 21, "After cancellation");
+
+  // TEST 10 — Reject excessive cancellation
+  print("\nTEST 10 — Reject excessive cancellation");
+  const excessiveCancel = cancelReservation(1);
+
+  assertEqual(
+    excessiveCancel.modifiedCount,
+    0,
+    "Excessive cancellation rejected"
+  );
+
+  assertStock(
+    21,
+    0,
+    21,
+    "After rejected cancellation"
+  );
+
+  // TEST 11 — Reject invalid amounts
+  print("\nTEST 11 — Invalid amounts");
+
+  assertInvalidAmount(0, "Reject zero");
+  assertInvalidAmount(-2, "Reject negative amount");
+  assertInvalidAmount(1.5, "Reject fractional amount");
+  assertInvalidAmount("5", "Reject string amount");
+
+  assertStock(21, 0, 21, "Final stock unchanged");
+
+  print("\n=== FINAL TEST DOCUMENT ===");
+  printjson(
+    collection.findOne({
+      product_id: TEST_PRODUCT_ID
+    })
+  );
+
+  print("\n=== TEST SUMMARY ===");
+  print("Passed assertions: " + passed);
+  print("Failed assertions: " + failed);
+
+  if (failed > 0) {
+    throw new Error(
+      failed + " stock assertions failed"
+    );
+  }
+
+  print("All stock assertions passed.");
+
+  // The test fixture remains available for
+  // inspection in inventory_stock_tests.
 })();
+

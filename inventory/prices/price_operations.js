@@ -11,21 +11,26 @@
  * 3. changeProductPrice(productId, newPriceString)
  *
  * TESTABILITY:
- * createPriceOperations("test") uses isolated
- * product and price history collections.
+ * createPriceOperations("production")
+ *   -> products / price_history
+ *
+ * createPriceOperations("test")
+ *   -> products_price_tests / price_history_tests
  *
  * SAFETY:
  * - No writes are executed automatically.
- * - Production prices are not modified on load.
- * - Changes require explicit function calls.
- * - Uses MongoDB transactions.
+ * - Production prices remain unchanged on load.
+ * - Price changes require explicit function calls.
+ * - Uses a multi-document transaction.
  * - Accepts existing Decimal128 prices only.
+ *
+ * Do not modify shared products without team approval.
  */
 
 use("marketplace_db");
 
+// Factory for production and isolated test operations
 function createPriceOperations(mode = "production") {
-
   if (mode !== "production" && mode !== "test") {
     throw new Error(
       "Mode must be 'production' or 'test'"
@@ -52,6 +57,7 @@ function createPriceOperations(mode = "production") {
     historyCollectionName
   );
 
+  // Validate product identifier
   function validateProductId(productId) {
     if (
       typeof productId !== "string" ||
@@ -63,6 +69,7 @@ function createPriceOperations(mode = "production") {
     }
   }
 
+  // Validate a new monetary value
   function validatePrice(priceString) {
     if (
       typeof priceString !== "string" ||
@@ -75,16 +82,20 @@ function createPriceOperations(mode = "production") {
     }
   }
 
+  // Convert valid price strings into cents
+  // without floating-point rounding errors.
   function toCents(priceString) {
     const parts = priceString.split(".");
     const whole = parts[0];
-    const fraction =
-      (parts[1] || "").padEnd(2, "0");
+    const fraction = (parts[1] || "").padEnd(2, "0");
 
-    return BigInt(whole) * 100n +
-           BigInt(fraction);
+    return (
+      BigInt(whole) * 100n +
+      BigInt(fraction)
+    );
   }
 
+  // Validate an existing Decimal128 price
   function decimalToCents(decimalValue) {
     if (
       !decimalValue ||
@@ -110,6 +121,7 @@ function createPriceOperations(mode = "production") {
     const whole = match[1];
     const fraction = match[2] || "";
 
+    // Reject values with non-zero fractional cents
     if (
       fraction.length > 2 &&
       /[1-9]/.test(fraction.slice(2))
@@ -125,7 +137,7 @@ function createPriceOperations(mode = "production") {
     );
   }
 
-  // Q1 — Read current product price
+  // Q1 — Read the current product price
   function getProductPrice(productId) {
     validateProductId(productId);
 
@@ -140,7 +152,7 @@ function createPriceOperations(mode = "production") {
     );
   }
 
-  // Q2 — Read price history
+  // Q2 — Read price history, newest first
   function getPriceHistory(productId, limit = 10) {
     validateProductId(productId);
 
@@ -170,7 +182,7 @@ function createPriceOperations(mode = "production") {
       .toArray();
   }
 
-  // Q3 — Transactional price update
+  // Q3 — Change price and record history atomically
   function changeProductPrice(productId, newPriceString) {
     validateProductId(productId);
     validatePrice(newPriceString);
@@ -192,7 +204,6 @@ function createPriceOperations(mode = "production") {
         sessionDb.getCollection(historyCollectionName);
 
       const result = session.withTransaction(() => {
-
         const product = sessionProducts.findOne({
           product_id: productId
         });
@@ -209,13 +220,14 @@ function createPriceOperations(mode = "production") {
         ) {
           throw new Error(
             "Product has no current price. " +
-            "Initial pricing is a separate operation."
+            "Initial pricing requires a separate operation."
           );
         }
 
         const oldPrice = product.price;
         const oldPriceCents = decimalToCents(oldPrice);
 
+        // Avoid recording an unchanged price
         if (oldPriceCents === newPriceCents) {
           return {
             changed: false,
@@ -224,36 +236,36 @@ function createPriceOperations(mode = "production") {
           };
         }
 
-        const updateResult =
-          sessionProducts.updateOne(
-            {
-              _id: product._id,
-              price: oldPrice
-            },
-            {
-              $set: {
-                price: newPrice
-              }
+        // Update only if the previous price still matches
+        const updateResult = sessionProducts.updateOne(
+          {
+            _id: product._id,
+            price: oldPrice
+          },
+          {
+            $set: {
+              price: newPrice
             }
-          );
+          }
+        );
 
         if (updateResult.modifiedCount !== 1) {
           throw new Error(
-            "Price update failed"
+            "Price update failed or changed concurrently"
           );
         }
 
-        const insertResult =
-          sessionHistory.insertOne({
-            product_id: productId,
-            old_price: oldPrice,
-            new_price: newPrice,
-            changed_at: new Date(),
-            change_source:
-              mode === "test"
-                ? "member4_test"
-                : "member4_demo"
-          });
+        // Record the price change in the same transaction
+        const insertResult = sessionHistory.insertOne({
+          product_id: productId,
+          old_price: oldPrice,
+          new_price: newPrice,
+          changed_at: new Date(),
+          change_source:
+            mode === "test"
+              ? "member4_test"
+              : "member4_demo"
+        });
 
         if (!insertResult.acknowledged) {
           throw new Error(
@@ -267,7 +279,6 @@ function createPriceOperations(mode = "production") {
           old_price: oldPrice,
           new_price: newPrice
         };
-
       }, {
         readConcern: { level: "snapshot" },
         writeConcern: { w: "majority" }
@@ -280,6 +291,7 @@ function createPriceOperations(mode = "production") {
     }
   }
 
+  // Expose the same functions in both modes
   return {
     getProductPrice,
     getPriceHistory,
@@ -287,8 +299,8 @@ function createPriceOperations(mode = "production") {
   };
 }
 
-// Default instance uses the real collections.
-// Creating this instance does NOT modify data.
+// Default instance uses real collections.
+// No database writes occur when this is created.
 var priceOperations = createPriceOperations(
   "production"
 );
@@ -297,17 +309,17 @@ print("Price operations loaded.");
 print("No product prices were modified.");
 
 /*
- * ISOLATED TESTING
+ * ISOLATED TRANSACTION TESTING
  *
- * Later, after loading this file in mongosh:
+ * After loading this file:
  *
  * var testPriceOperations =
  *   createPriceOperations("test");
  *
- * This instance targets:
+ * Test collections:
  * - products_price_tests
  * - price_history_tests
  *
- * No price changes happen until an operation
- * is explicitly called.
+ * No price changes happen until
+ * changeProductPrice() is explicitly called.
  */
